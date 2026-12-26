@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ao3ink"
+version = "0.1.0"
+description = "Send Archive of Our Own stories to an Xteink X4 running CrossPoint"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "requests>=2.31",
+  "beautifulsoup4>=4.12",
+  "lxml>=5",
+  "keyring>=24",
+  "platformdirs>=4",
+  "PySide6>=6.6",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "pytest-qt>=4.4"]
+
+[project.urls]
+Homepage = "https://github.com/zdcthomas/ao3ink"
+
+[project.scripts]
+ao3ink = "ao3ink.cli:main"
+
+[project.gui-scripts]
+ao3ink-gui = "ao3ink.gui:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
