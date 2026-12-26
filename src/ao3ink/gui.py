@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
-from . import secrets
+from . import __version__, secrets, update
 from .ao3 import AO3Busy, AO3Client, AuthorNotFound, AO3Error, Cancelled, LoginFailed, LoginRequired, parse_ref
 from .crosspoint import CrossPointClient, CrossPointError, ReaderNotFound
 from .library import Library, Work
@@ -888,6 +888,10 @@ class SettingsDialog(QDialog):
         self.advanced.setVisible(False)
         lay.addWidget(self.advanced)
 
+        self.updates = QCheckBox("Tell me when there is a new version of this app")
+        self.updates.setChecked(s.check_updates)
+        lay.insertWidget(lay.indexOf(self.adv_toggle), self.updates)
+
         row = QHBoxLayout()
         row.addStretch(1)
         cancel = QPushButton("Cancel")
@@ -929,6 +933,7 @@ class SettingsDialog(QDialog):
         s.follow_bookmarks = self.bookmarks.isChecked()
         s.follow_marked = self.marked.isChecked()
         s.auto_send = self.auto_send.isChecked()
+        s.check_updates = self.updates.isChecked()
         return self.account.save()
 
 
@@ -1096,6 +1101,8 @@ class SetupWizard(QDialog):
 class MainWindow(QMainWindow):
     COLS = ["Title", "Author", "Chapters", "Status"]
     WATCH_MS = 10_000
+    UPDATE_MS = 24 * 60 * 60 * 1000
+    update_percent = Signal(int)
 
     def __init__(self, lib: Library, watch_reader: bool = False):
         super().__init__()
@@ -1112,6 +1119,10 @@ class MainWindow(QMainWindow):
         self._eta: float | None = None
         self._eta_start = 0.0
         self._banner_action = ""
+        self._release: update.Release | None = None  # a newer version, once found
+        self._update_check: Background | None = None
+        self._updating: Background | None = None
+        self._update_stop = threading.Event()
         self._icons = {k: dot_icon(c) for k, c in DOT_COLORS.items()}
         self.setWindowTitle(APP_NAME)
         self.resize(900, 740)
@@ -1178,6 +1189,27 @@ class MainWindow(QMainWindow):
         al.addWidget(self.activity_note)
         self.activity.setVisible(False)
         root.addWidget(self.activity)
+
+        # -- a new version of the app
+        self.update_card = QFrame()
+        self.update_card.setObjectName("card")
+        ul = QHBoxLayout(self.update_card)
+        ul.setContentsMargins(14, 10, 10, 10)
+        self.update_text = QLabel("")
+        self.update_text.setWordWrap(True)
+        self.update_button = QPushButton("")
+        self.update_button.clicked.connect(self.update_clicked)
+        self.update_close = QToolButton()
+        self.update_close.setText("✕")
+        self.update_close.setAutoRaise(True)
+        self.update_close.setToolTip("Not now. The app asks again the next time you open it.")
+        self.update_close.clicked.connect(lambda: self.update_card.setVisible(False))
+        ul.addWidget(self.update_text, 1)
+        ul.addWidget(self.update_button)
+        ul.addWidget(self.update_close, 0, Qt.AlignTop)
+        self.update_card.setVisible(False)
+        self.update_percent.connect(self.show_update_percent)
+        root.addWidget(self.update_card)
 
         # -- what happened last
         self.banner = QFrame()
@@ -1287,6 +1319,12 @@ class MainWindow(QMainWindow):
         if watch_reader:
             self.watch.start()
             QTimer.singleShot(0, self.look_for_reader)
+            self.update_timer = QTimer(self)
+            self.update_timer.setInterval(self.UPDATE_MS)
+            self.update_timer.timeout.connect(self.look_for_update)
+            self.update_timer.start()
+            QTimer.singleShot(0, self.look_for_update)
+            self.welcome_new_version()
 
     def _empty_page(self) -> QWidget:
         page = QWidget()
@@ -1345,6 +1383,7 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("Help")
         self.menu_actions.append(m.addAction("Connect Your Reader…", self.connect_reader))
         self.menu_actions.append(m.addAction("Run the Setup Again…", self.first_run))
+        self.menu_actions.append(m.addAction("Check for a New Version…", self.ask_for_update))
         self.details_action = m.addAction("Show Details")
         self.details_action.setCheckable(True)
         self.details_action.toggled.connect(self.details_toggle.setChecked)
@@ -1405,7 +1444,7 @@ class MainWindow(QMainWindow):
     def update_sync_button(self) -> None:
         s = self.lib.settings
         something = bool(self.lib.active()) or s.follow_bookmarks or s.follow_marked
-        self.sync_button.setEnabled(something and self.thread is None)
+        self.sync_button.setEnabled(something and self.thread is None and self._updating is None)
 
     def show_selection(self) -> None:
         ids = self.selected_ids()
@@ -1497,7 +1536,7 @@ class MainWindow(QMainWindow):
     def update_reader_card(self) -> None:
         n = len(self.waiting())
         stories = plural(n, "story", "stories")
-        busy = self.thread is not None
+        busy = self.thread is not None or self._updating is not None
         if self.reader_found:
             self.reader_dot.setPixmap(self._icons["on reader"].pixmap(14, 14))
             self.reader_title.setText("Your reader is connected")
@@ -1531,6 +1570,110 @@ class MainWindow(QMainWindow):
         dlg.panel.save()
         if dlg.panel.found is not None:
             self.reader_seen(None if dlg.panel.found else ReaderNotFound("not found"))
+
+    # -- new versions of the app
+
+    def welcome_new_version(self) -> None:
+        s = self.lib.settings
+        if s.last_version and s.last_version != __version__:
+            text = f"This is now version {__version__} of the app."
+            if sys.platform == "darwin":
+                text += (" The Mac may ask one time if the app can use your saved AO3 password. "
+                         "Click Always Allow.")
+            self.show_banner(text, "good")
+        if s.last_version != __version__:
+            s.last_version = __version__
+            self.lib.save()
+
+    def look_for_update(self, asked: bool = False) -> None:
+        """Ask GitHub for the newest version. By itself this is silent unless there is one."""
+        if not (asked or self.lib.settings.check_updates) or self._updating is not None:
+            return
+        if self._update_check is not None and self._update_check.running():
+            return
+        self._update_check = Background(self, update.find_newer, lambda r: self.update_looked(r, asked))
+
+    def ask_for_update(self) -> None:
+        self.look_for_update(asked=True)
+
+    def update_looked(self, result, asked: bool) -> None:
+        if isinstance(result, Exception):
+            self.log(f"Could not look for a new version: {result}")
+            if asked:
+                self.show_banner("Could not look for a new version. Check your internet connection "
+                                 "and try again.", "problem")
+            return
+        self._release = result
+        if result is None:
+            self.update_card.setVisible(False)
+            if asked:
+                self.show_banner(f"You have the newest version ({__version__}).", "good")
+            return
+        self.log(f"Version {result.version} is available. This is {__version__}.")
+        self.offer_update(f"A new version of this app is ready ({result.version}). "
+                          "Your stories and settings stay as they are.")
+
+    def offer_update(self, text: str) -> None:
+        self.update_text.setText(text)
+        self.update_button.setText("Show how" if update.install_kind() == "other" else "Update now")
+        self.update_button.setEnabled(self.thread is None)
+        self.update_button.setVisible(True)
+        self.update_close.setVisible(True)
+        self.update_card.setVisible(True)
+
+    def update_clicked(self) -> None:
+        if self._updating is not None:  # the button says Stop now
+            self._update_stop.set()
+            self.update_button.setEnabled(False)
+            return
+        if self.thread is not None or self._release is None:
+            return
+        if update.install_kind() == "other":
+            QDesktopServices.openUrl(QUrl(self._release.page))
+            return
+        rel = self._release
+        self._update_stop.clear()
+        self._updating = Background(
+            self, lambda: update.install(rel, self.update_percent.emit, self._update_stop), self.updated)
+        self.set_controls(False)
+        self.update_text.setText("Getting the new version…")
+        self.update_button.setText("Stop")
+        self.update_button.setVisible(bool(rel.url))
+        self.update_close.setVisible(False)
+
+    def show_update_percent(self, percent: int) -> None:
+        if self._updating is None or self._update_stop.is_set():
+            return
+        if percent < 100:
+            self.update_text.setText(f"Getting the new version… {percent}%")
+        else:
+            self.update_text.setText("Installing the new version. The app then opens again by itself.")
+            self.update_button.setVisible(False)
+
+    def updated(self, result) -> None:
+        self._updating = None
+        self.set_controls(True)
+        if result is None:
+            self.log("The new version is installed. Starting it.")
+            update.restart()
+            self.close()
+            QApplication.quit()
+            return
+        self.log(f"The app was not updated: {result}")
+        if isinstance(result, update.NeedsHand):
+            QMessageBox.information(
+                self, APP_NAME,
+                "The new version is downloaded, but the Mac does not let the app replace itself.\n\n"
+                "Press OK. This app then closes, and a window with the new version opens. In that window, drag "
+                "AO3 Ink onto Applications and choose Replace. Then open AO3 Ink again.")
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(result.dmg)))
+            self.close()
+            QApplication.quit()
+        elif isinstance(result, update.UpdateStopped):
+            self.offer_update(f"Stopped. Version {self._release.version} is still ready when you want it.")
+        else:
+            self.offer_update("The update did not work. Nothing was changed, and you can keep using the app. "
+                              "Try again later.")
 
     # -- jobs
 
@@ -1643,7 +1786,7 @@ class MainWindow(QMainWindow):
             self.sync()
 
     def start(self, fn: Callable[[Engine], None]) -> None:
-        if self.thread is not None:
+        if self.thread is not None or self._updating is not None:
             return
         self.cancel.clear()
         self._reader_missing = False
@@ -1677,12 +1820,17 @@ class MainWindow(QMainWindow):
         self.refresh()
         self.report(error)
 
-    def set_busy(self, busy: bool) -> None:
+    def set_controls(self, on: bool) -> None:
         for w in self.busy_widgets:
-            w.setEnabled(not busy)
+            w.setEnabled(on)
         for a in self.menu_actions:
-            a.setEnabled(not busy)
+            a.setEnabled(on)
+        self.update_button.setEnabled(on or self._updating is not None)
         self.update_sync_button()
+        self.update_reader_card()
+
+    def set_busy(self, busy: bool) -> None:
+        self.set_controls(not busy)
         self.stop_button.setEnabled(busy)
         self.activity.setVisible(busy)
         if busy:
@@ -1691,7 +1839,6 @@ class MainWindow(QMainWindow):
             self.update_activity()
         else:
             self.tick.stop()
-        self.update_reader_card()
 
     # -- progress
 
@@ -1776,6 +1923,8 @@ class MainWindow(QMainWindow):
         works = self.lib.active()
         got = sum(1 for w in works if w.built_updated_at != self._before.get(w.id, (0, 0))[0] and w.built_updated_at)
         sent = sum(1 for w in works if w.sent_updated_at != self._before.get(w.id, (0, 0))[1] and w.sent_updated_at)
+        # CrossPoint forgets the reading position when a book is replaced, and has no way to put it back.
+        replaced = sum(1 for w in works if 0 < self._before.get(w.id, (0, 0))[1] != w.sent_updated_at > 0)
         waiting = len(self.waiting())
         problems = sum(1 for w in works if w.status == "error")
         said = list(getattr(self, "_engine", None).notes if getattr(self, "_engine", None) else [])
@@ -1783,6 +1932,9 @@ class MainWindow(QMainWindow):
             said.append(f"Downloaded {plural(got, 'story', 'stories')}.")
         if sent:
             said.append(f"{plural(sent, 'story is', 'stories are')} now on your reader.")
+        if replaced:
+            said.append("A story with new chapters opens at the start again. "
+                        "Find your place with the chapter list on the reader.")
         attention = f"{plural(problems, 'story needs', 'stories need')} attention. Click one in the list to see why."
 
         if isinstance(error, Cancelled):
@@ -1830,6 +1982,7 @@ class MainWindow(QMainWindow):
             self.cancel.set()
             self.thread.quit()
             self.thread.wait(3000)
+        self._update_stop.set()
         self.watch.stop()
         super().closeEvent(ev)
 
@@ -1865,12 +2018,18 @@ def self_test(picture: str) -> int:
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--version"]:
+        print(__version__)
+        return 0
     if len(sys.argv) == 3 and sys.argv[1] == "--self-test":
         return self_test(sys.argv[2])
+    if len(sys.argv) == 3 and sys.argv[1] == "--test-update":
+        return update.test_update(sys.argv[2])
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     follow_system(app)
     setup_logging()
+    update.clean_up()
     lib = Library()
     win = MainWindow(lib, watch_reader=True)
     win.show()

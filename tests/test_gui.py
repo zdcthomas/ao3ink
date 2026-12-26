@@ -333,3 +333,18 @@ def test_background_is_running_until_its_result_is_shown(qtbot):
     assert task.running() and got == []
     qtbot.waitUntil(lambda: not task.running(), timeout=5000)
     assert got == ["done"]
+
+
+def test_a_replaced_story_warns_about_the_reading_position(qtbot, lib, fake_ao3, fake_reader):
+    from ao3ink.gui import MainWindow
+
+    lib.settings.device_host = fake_reader.base
+    win = MainWindow(lib)
+    qtbot.addWidget(win)
+    win.start(lambda e: (e.add_refs(["4242"]), win.sync_job(e)))
+    wait_idle(qtbot, win)
+    assert "opens at the start again" not in win.banner_text.text()
+    lib.works[4242].sent_updated_at -= 100          # the reader holds an older copy
+    win.start(lambda e: e.send())
+    wait_idle(qtbot, win)
+    assert "opens at the start again" in win.banner_text.text()

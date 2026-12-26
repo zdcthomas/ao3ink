@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ao3ink"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Send Archive of Our Own stories to an Xteink X4 running CrossPoint"
 readme = "README.md"
 license = "MIT"
@@ -30,6 +30,9 @@ ao3ink = "ao3ink.cli:main"
 
 [project.gui-scripts]
 ao3ink-gui = "ao3ink.gui:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "ao3ink.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]

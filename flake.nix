@@ -18,7 +18,7 @@
       packages = forAll (pkgs: {
         default = pkgs.python3Packages.buildPythonApplication {
           pname = "ao3ink";
-          version = "0.1.0";
+          version = builtins.head (builtins.match ".*__version__ = \"([^\"]+)\".*" (builtins.readFile ./src/ao3ink/__init__.py));
           pyproject = true;
           src = ./.;
           build-system = [ pkgs.python3Packages.setuptools ];

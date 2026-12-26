@@ -1,10 +1,10 @@
 # PyInstaller recipe for the macOS app. Run from the project folder:
 #     pyinstaller --noconfirm packaging/ao3ink.spec
-import tomllib
+import re
 from pathlib import Path
 
 root = Path(SPECPATH).parent
-version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+version = re.search(r'__version__ = "([^"]+)"', (root / "src/ao3ink/__init__.py").read_text())[1]
 
 a = Analysis(
     [str(root / "packaging" / "launch.py")],

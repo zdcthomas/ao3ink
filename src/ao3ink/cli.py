@@ -7,7 +7,7 @@ import sys
 from dataclasses import fields
 from pathlib import Path
 
-from . import secrets
+from . import __version__, secrets
 from .ao3 import AO3Error
 from .crosspoint import CrossPointError
 from .epub import build_epub, parse_ao3_html, safe_filename
@@ -33,6 +33,7 @@ def _settings_set(lib: Library, pairs: list[str]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="ao3ink", description="Send AO3 stories to an Xteink X4 running CrossPoint.")
+    ap.add_argument("--version", action="version", version=__version__)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list", help="show tracked works and their status")
     p = sub.add_parser("add", help="track AO3 work or series links")

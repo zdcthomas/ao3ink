@@ -29,9 +29,9 @@ jobs:
 
       - name: Read the version
         run: |
-          version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          version=$(PYTHONPATH=src python -c 'import ao3ink; print(ao3ink.__version__)')
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::The tag is $GITHUB_REF_NAME, but pyproject.toml says $version."
+            echo "::error::The tag is $GITHUB_REF_NAME, but src/ao3ink/__init__.py says $version."
             exit 1
           fi
           echo "DMG=AO3-Ink-$version-${{ matrix.label }}.dmg" >> "$GITHUB_ENV"
@@ -52,6 +52,15 @@ jobs:
           lipo -archs "dist/AO3 Ink.app/Contents/MacOS/AO3 Ink" | grep -qx "${{ matrix.arch }}"
           "dist/AO3 Ink.app/Contents/MacOS/AO3 Ink" --self-test window.png | tee self-test.txt
           grep -qi 'password store: macOS' self-test.txt
+
+      # Build the same app again as version 99.0.0, and let the first one update itself to it.
+      - name: Check that the app updates itself
+        run: |
+          cp src/ao3ink/__init__.py "$RUNNER_TEMP/init.py"
+          sed -i '' 's/^__version__ = .*/__version__ = "99.0.0"/' src/ao3ink/__init__.py
+          pyinstaller --noconfirm --distpath next --workpath build-next packaging/ao3ink.spec
+          cp "$RUNNER_TEMP/init.py" src/ao3ink/__init__.py
+          python packaging/check_update.py "dist/AO3 Ink.app" "next/AO3 Ink.app" 99.0.0
 
       - name: Make the disk image
         run: |
@@ -101,4 +110,4 @@ jobs:
           The app needs macOS 14 or later. The first start needs one extra step:
           [how to install](https://github.com/$GITHUB_REPOSITORY#install-on-a-mac).
           NOTES
-          gh release create "$GITHUB_REF_NAME" *.dmg --verify-tag --title "AO3 Ink ${GITHUB_REF_NAME#v}" --notes-file notes.md --generate-notes
+          gh release create "$GITHUB_REF_NAME" ./*.dmg --verify-tag --title "AO3 Ink ${GITHUB_REF_NAME#v}" --notes-file notes.md --generate-notes

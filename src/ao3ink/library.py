@@ -37,6 +37,8 @@ class Settings:
     follow_marked: bool = False      # read the Marked for Later list again on every sync
     auto_send: bool = True           # window: send waiting books when the reader appears
     setup_done: bool = False         # window: the first-run setup was finished or skipped
+    check_updates: bool = True       # window: look for a new version of the app at each start
+    last_version: str = ""           # window: the version that ran last, to say when it was updated
 
     @classmethod
     def load(cls, path: Path) -> "Settings":

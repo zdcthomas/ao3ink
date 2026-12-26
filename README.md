@@ -37,7 +37,7 @@ You need macOS 14 (Sonoma) or later.
    **Security**. Next to the line about AO3 Ink, click **Open Anyway**. Confirm
    with your password.
 
-You do steps 4 and 5 once for each version that you install.
+You do steps 4 and 5 only for a version that you install by hand.
 
 macOS can also ask these questions:
 
@@ -48,8 +48,10 @@ macOS can also ask these questions:
   password in the Mac's keychain. macOS can ask again after an update. Click
   **Always Allow**.
 
-**To update,** download the new version and drag it onto Applications again. Your
-stories and settings stay.
+**To update,** click **Update now** when the app says that a new version is ready.
+It gets the new version, installs it and opens again. Your stories and settings
+stay. Version 0.1.0 cannot do this yet: download the new version and drag it onto
+Applications one more time.
 
 ## Install on Linux
 
@@ -59,13 +61,17 @@ With [pipx](https://pipx.pypa.io) (Python 3.11 or later):
 pipx install git+https://github.com/zdcthomas/ao3ink
 ```
 
-Then start the window with `ao3ink-gui`.
+Then start the window with `ao3ink-gui`. When a new version is ready, the window
+offers **Update now**.
 
 With Nix, this starts the window without an install:
 
 ```bash
 nix run github:zdcthomas/ao3ink
 ```
+
+With Nix, the window tells you about a new version, and Nix installs it: add
+`--refresh` to the command above.
 
 ## First use
 
@@ -90,6 +96,11 @@ checks unfinished works for new chapters, downloads what changed and sends it.
   log is behind **Show details**.
 - The reader address, the folder on the reader (`/AO3`) and the pause between
   AO3 requests are in Settings under **Advanced**.
+- When a story gets new chapters, its file on the reader is replaced, and
+  CrossPoint then forgets the reading position in it. Use the chapter list on the
+  reader to find your place.
+- At each start the app asks GitHub if there is a new version of the app. Turn this
+  off in Settings.
 
 ## How it works
 
@@ -136,15 +147,17 @@ need no network.
 
 ## Make a release
 
-1. Change `version` in `pyproject.toml` and in `flake.nix`, and push to `main`.
+1. Change `__version__` in `src/ao3ink/__init__.py`, and push to `main`. It is the
+   only place that holds the version.
 2. Push a tag with the same number:
 
 ```bash
-git tag v0.1.1 && git push origin v0.1.1
+git tag v0.2.1 && git push origin v0.2.1
 ```
 
 GitHub Actions then tests and builds the Mac app for Apple Silicon and Intel, and
-makes the release with both files. See
+makes the release with both files. Before that, it checks that the built app can
+update itself. The installed apps offer the release to their users by themselves. See
 [macos-release.yml](.github/workflows/macos-release.yml).
 
 ## Credits
