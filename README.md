@@ -154,5 +154,10 @@ pages, list fingerprints) follows what [FanFicFare](https://github.com/JimmXinu/
 and [ao3downloader](https://github.com/nianeyna/ao3downloader) learned. The code
 here is written fresh; no code was copied from them.
 
+## Licence
+
+[MIT](LICENSE). The Mac app also contains Python, Qt for Python (LGPL-3) and other
+open-source packages, each under its own licence.
+
 This is an unofficial app. It is not connected to the Organization for
 Transformative Works, Archive of Our Own, Xteink or CrossPoint.

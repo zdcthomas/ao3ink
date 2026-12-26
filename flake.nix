@@ -33,6 +33,7 @@
           meta = {
             description = "Send Archive of Our Own stories to an Xteink X4 running CrossPoint";
             homepage = "https://github.com/zdcthomas/ao3ink";
+            license = pkgs.lib.licenses.mit;
             mainProgram = "ao3ink-gui";
           };
         };
