@@ -318,3 +318,18 @@ def test_background_result_for_a_deleted_window_is_dropped(qtbot):
     go.set()
     qtbot.waitUntil(lambda: task not in Background._alive, timeout=5000)
     assert got == []
+
+
+def test_background_is_running_until_its_result_is_shown(qtbot):
+    from PySide6.QtWidgets import QWidget
+
+    from ao3ink.gui import Background
+
+    owner = QWidget()
+    qtbot.addWidget(owner)
+    got = []
+    task = Background(owner, lambda: "done", got.append)
+    task._thread.join()  # the work is over, but the window did not get the result yet
+    assert task.running() and got == []
+    qtbot.waitUntil(lambda: not task.running(), timeout=5000)
+    assert got == ["done"]

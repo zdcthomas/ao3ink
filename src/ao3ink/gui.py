@@ -234,7 +234,8 @@ class Background(QObject):
             self._on_done(result)
 
     def running(self) -> bool:
-        return self._thread.is_alive()
+        """True until the window has the result, not only until the work ends."""
+        return self in Background._alive
 
 
 def find_reader(host: str, timeout: float = 4.0):
