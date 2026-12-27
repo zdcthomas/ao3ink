@@ -57,6 +57,8 @@ class Engine:
         self._login_failed: LoginFailed | None = None
         self._fresh_login = False  # signed in with the password during this job
         self.notes: list[str] = []  # plain sentences for the end-of-job message, e.g. an empty list
+        # Called with the exception when one story fails and the job goes on.
+        self.on_problem: Callable[[BaseException], None] = lambda e: None
         self._fetch_scope: list[Work] | None = None  # sync: the works that fetch() gets after check()
 
     # ------------------------------------------------------------ helpers
@@ -226,6 +228,7 @@ class Engine:
             except Cancelled:
                 raise
             except (WorkGone, LoginRequired, AO3Error) as e:
+                self.on_problem(e)
                 w.error = str(e)
                 w.error_kind = error_kind(e)
                 self.log(str(e))
@@ -293,6 +296,7 @@ class Engine:
             except Cancelled:
                 raise
             except (AO3Error, ValueError) as e:
+                self.on_problem(e)
                 w.error = str(e)
                 w.error_kind = error_kind(e)
                 w.download_url = ""  # the link may be stale; check again next time

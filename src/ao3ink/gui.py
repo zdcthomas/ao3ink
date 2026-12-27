@@ -188,6 +188,7 @@ class Job(QObject):
         self.engine.log = self.log.emit
         self.engine.on_change = self.changed.emit
         self.engine.on_progress = self.progress.emit
+        self.engine.on_problem = hub.report_error
         try:
             self.fn(self.engine)
         except Exception as e:  # show, do not crash the window
@@ -811,8 +812,10 @@ class ReaderDialog(QDialog):
 
 
 SHARE_LABEL = "Send usage counts to the maker of this app"
-SHARE_HELP = ("Says which version runs and how many stories were downloaded and sent, under a random number. "
-              "Never your name, your AO3 account or what you read.")
+ERRORS_LABEL = "Send a report when something in the app breaks"
+SHARE_HELP = ("The counts say how many stories were downloaded and sent, under a random number. The reports say "
+              "what broke and where in the app. Both carry the app version and your system, and never your name, "
+              "your AO3 account or what you read.")
 
 
 class FeedbackDialog(QDialog):
@@ -1010,6 +1013,9 @@ class SettingsDialog(QDialog):
         self.share = QCheckBox(SHARE_LABEL)
         self.share.setChecked(s.share_usage)
         lay.insertWidget(lay.indexOf(self.adv_toggle), self.share)
+        self.share_errors = QCheckBox(ERRORS_LABEL)
+        self.share_errors.setChecked(s.share_errors)
+        lay.insertWidget(lay.indexOf(self.adv_toggle), self.share_errors)
         lay.insertWidget(lay.indexOf(self.adv_toggle), soft(QLabel(SHARE_HELP)))
 
         row = QHBoxLayout()
@@ -1065,6 +1071,7 @@ class SettingsDialog(QDialog):
         s.auto_send = self.auto_send.isChecked()
         s.check_updates = self.updates.isChecked()
         hub.set_sharing(self.lib, self.share.isChecked())
+        s.share_errors = self.share_errors.isChecked()
         return self.account.save()
 
 
@@ -1143,6 +1150,9 @@ class SetupWizard(QDialog):
         self.share = QCheckBox(SHARE_LABEL)
         self.share.setChecked(lib.settings.share_usage)
         pl.addWidget(self.share)
+        self.share_errors = QCheckBox(ERRORS_LABEL)
+        self.share_errors.setChecked(lib.settings.share_errors)
+        pl.addWidget(self.share_errors)
         pl.addWidget(soft(QLabel(SHARE_HELP)))
 
         row = QHBoxLayout()
@@ -1230,6 +1240,7 @@ class SetupWizard(QDialog):
         s.keep_wips_updated = self.wips.isChecked()
         s.setup_done = True
         hub.set_sharing(self.lib, self.share.isChecked())
+        s.share_errors = self.share_errors.isChecked()
         self.lib.save()
 
 
@@ -1817,6 +1828,7 @@ class MainWindow(QMainWindow):
         elif isinstance(result, update.UpdateStopped):
             self.offer_update(f"Stopped. Version {self._release.version} is still ready when you want it.")
         else:
+            hub.report_error(result)
             self.offer_update("The update did not work. Nothing was changed, and you can keep using the app. "
                               "Try again later.")
 
@@ -2105,6 +2117,7 @@ class MainWindow(QMainWindow):
         if error is not None:
             self.log(f"Problem: {error}")
             hub.remember_problem(error, self.lib.settings.ao3_username)
+            hub.report_error(error)
             if isinstance(error, ReaderNotFound):
                 self.reader_found = False
                 self.update_reader_card()
@@ -2193,6 +2206,7 @@ def main() -> int:
     setup_logging()
     update.clean_up()
     lib = Library()
+    hub.watch(lib)
     win = MainWindow(lib, watch_reader=True)
     win.show()
     if not lib.settings.setup_done:

@@ -1,8 +1,8 @@
-"""Send feedback, and usage counts when the user turned them on, to the maker of the app.
+"""Send feedback to the maker of the app, and usage counts and error reports when the user turned them on.
 
-Both go to one small server of this project. It asks for no key: a key in an open-source app is
+They go to one small server of this project. It asks for no key: a key in an open-source app is
 not a secret. What a user reads is private, so nothing here carries a story title, an author, a
-link, or the AO3 name. Usage counts are off until the user ticks the box.
+link, or the AO3 name. Usage counts and error reports are each off until the user ticks the box.
 """
 from __future__ import annotations
 
@@ -12,13 +12,17 @@ import os
 import platform
 import re
 import sys
+import threading
 import time
+import traceback
 import uuid
 from collections import deque
 
 import requests
 
 from . import __version__
+from .ao3 import AO3Busy, AO3Error, AuthorNotFound, Cancelled, LoginFailed, LoginRequired, WorkGone, WorkHidden
+from .crosspoint import ReaderNotFound
 from .library import Library
 
 logger = logging.getLogger("ao3ink.hub")
@@ -49,10 +53,12 @@ _problems: deque[dict] = deque(maxlen=5)
 def scrub(text: str, username: str = "") -> str:
     """Take out what says which stories somebody reads, or who they are."""
     text = re.sub(r"https?://\S+", "(link)", text)
-    text = re.sub(r"/(users|works|series)/\S+", r"/\1/…", text)
     text = re.sub(r"“[^”]*”", "“…”", text)
+    text = re.sub(r"(Upload of ).+(failed \(\d+\)).*", r"\1… \2", text, flags=re.DOTALL)
+    text = re.sub(r"(Cannot create folder ).+", r"\1…", text, flags=re.DOTALL)
+    text = re.sub(r"\"[^\"]*\"|'[^']*'", "'…'", text)       # Python quotes file names and page text
+    text = re.sub(r"(?<![\w.])(?:~|[A-Za-z]:)?[/\\][^\s:,)]+", "(file)", text)
     text = re.sub(r"\b([Ww]ork) \d+", r"\1 …", text)
-    text = re.sub(r"(Upload of ).+?( failed)", r"\1…\2", text)
     text = re.sub(r"(no author called ).+", r"\1…", text)
     if username:
         text = re.sub(re.escape(username), "…", text, flags=re.IGNORECASE)
@@ -67,6 +73,84 @@ def remember_problem(error: BaseException, username: str = "") -> None:
 
 def recent_problems() -> list[dict]:
     return list(_problems)
+
+
+# ----------------------------------------------------------- error reports
+
+EXPECTED = (AO3Busy, AuthorNotFound, Cancelled, LoginFailed, LoginRequired, WorkGone, WorkHidden, ReaderNotFound,
+            requests.RequestException, ConnectionError, TimeoutError, HubError)
+EXPECTED_TEXT = re.compile(r"kept refusing|kept sending|does not look like an AO3 author")
+MAX_REPORTS = 10  # in one run of the app: one broken thing can fail for each story
+
+_library: Library | None = None
+_reported: set[str] = set()
+
+
+def expected(error: BaseException) -> bool:
+    """True for what is not a fault in the app: no internet, AO3 busy, a wrong password, a deleted story."""
+    return isinstance(error, EXPECTED) or (isinstance(error, AO3Error) and bool(EXPECTED_TEXT.search(str(error))))
+
+
+def describe(error: BaseException, username: str = "") -> dict:
+    """What a report says: the kind of error, its scrubbed words, and where in the code. No values of variables."""
+    frames = traceback.extract_tb(error.__traceback__)
+    places = [f"{re.split(r'[\\/]', f.filename)[-1]}:{f.lineno} in {f.name}" for f in frames]
+    report = {"kind": "app", "message": scrub(f"{type(error).__name__}: {error}", username)[:500],
+              "at": int(time.time() * 1000)}
+    if places:
+        report["stack"] = "\n".join(places)[-4000:]
+    ours = [f for f in frames if "ao3ink" in f.filename]
+    if ours and not isinstance(error, AO3Error):
+        # The same type in the same function is the same error, whatever page or file it met.
+        report["group"] = f"{type(error).__name__} in {re.split(r'[\\/]', ours[-1].filename)[-1]} {ours[-1].name}"[:200]
+    return report
+
+
+def report_error(error: BaseException) -> None:
+    """Send an unexpected error, once per run, if the user turned that on. Returns at once and never raises."""
+    if _library is None or not _library.settings.share_errors or expected(error):
+        return
+    try:
+        report = describe(error, _library.settings.ao3_username)
+    except Exception as e:  # an error with a broken text must not become a second error
+        logger.info("Error report not made: %s", type(e).__name__)
+        return
+    key = report.get("group", report["message"])
+    if key in _reported or len(_reported) >= MAX_REPORTS:
+        return
+    _reported.add(key)
+    threading.Thread(target=_send_error, args=(report,), daemon=True).start()
+
+
+def _send_error(report: dict) -> None:
+    try:
+        _post("/api/errors", {"version": __version__, "platform": system_name(), "errors": [report]})
+    except requests.RequestException as e:
+        logger.info("Error report not sent: %s", type(e).__name__)
+
+
+def watch(lib: Library) -> None:
+    """Report errors for this library's user from now on, also those that no code catches."""
+    global _library
+    _library = lib
+    before, thread_before = sys.excepthook, threading.excepthook
+
+    def seen(error: BaseException | None) -> None:
+        if isinstance(error, Exception):
+            logger.error("Unexpected error", exc_info=error)
+            if not expected(error):
+                remember_problem(error, lib.settings.ao3_username)
+            report_error(error)
+
+    def hook(kind, error, tb) -> None:
+        seen(error)
+        before(kind, error, tb)
+
+    def thread_hook(args) -> None:
+        seen(args.exc_value)
+        thread_before(args)
+
+    sys.excepthook, threading.excepthook = hook, thread_hook
 
 
 # ----------------------------------------------------------------- sending

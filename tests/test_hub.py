@@ -34,9 +34,11 @@ def fake_hub(monkeypatch):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     monkeypatch.setattr(hub, "HUB", f"http://127.0.0.1:{srv.server_address[1]}")
     hub._problems.clear()
+    hub._reported.clear()
     yield state
     srv.shutdown()
     hub._problems.clear()
+    hub._reported.clear()
 
 
 def test_problems_do_not_say_what_somebody_reads():
@@ -48,6 +50,12 @@ def test_problems_do_not_say_what_somebody_reads():
         "AO3 has no author called mary (The Lighthouse Keeper).",
         "Max retries exceeded with url: /users/Mary/bookmarks?page=2",
         "Mary is signed out",
+        "[Errno 13] Permission denied: '/Users/mary/Library/The Lighthouse Keeper.epub'",
+        "Could not open /home/mary/epubs/Lighthouse.epub: disk full",
+        r"Could not open C:\Users\mary\Lighthouse.epub",
+        'KeyError: "The Lighthouse Keeper"',
+        "Cannot create folder mary in /Lighthouse: no",
+        "Upload of a (failed (1)) Lighthouse failed (500): no room for Lighthouse.epub",
     ):
         clean = hub.scrub(text, "mary")
         assert not any(s in clean for s in ("4242", "Lighthouse", "mary", "Mary")), clean
@@ -151,8 +159,13 @@ def test_settings_and_setup_ask_with_the_box_empty(qtbot, lib):
     wiz = SetupWizard(lib)
     qtbot.addWidget(wiz)
     assert not dlg.share.isChecked() and not wiz.share.isChecked()
+    assert not dlg.share_errors.isChecked() and not wiz.share_errors.isChecked()
     dlg.share.setChecked(True)
     dlg.apply()
+    assert not lib.settings.share_errors           # each box is its own choice
+    dlg.share_errors.setChecked(True)
+    dlg.apply()
+    assert lib.settings.share_errors
     assert lib.settings.share_usage and lib.settings.usage_id
 
 
@@ -165,3 +178,82 @@ def test_settings_boxes_are_not_squeezed(qtbot, lib):
     for advanced in (False, True):
         dlg.adv_toggle.setChecked(advanced)
         qtbot.waitUntil(lambda: dlg.account.user.height() >= dlg.account.user.sizeHint().height(), timeout=2000)
+
+
+@pytest.fixture
+def watched(lib, monkeypatch):
+    """The app with error reports on; the real hooks come back after the test."""
+    import sys
+
+    for owner in (sys, threading):
+        monkeypatch.setattr(owner, "excepthook", lambda *a: None)
+    monkeypatch.setattr(hub, "_library", None)
+    hub.watch(lib)
+    lib.settings.share_errors = True
+    lib.settings.ao3_username = "mary"
+    return lib
+
+
+def _raised(error):
+    try:
+        raise error
+    except Exception as e:
+        return e
+
+
+def test_an_unexpected_error_is_reported_once(qtbot, watched, fake_hub):
+    for n in (1, 2):
+        hub.report_error(_raised(ValueError(f"mary has 'The Lighthouse Keeper' at /works/{n}")))
+    qtbot.waitUntil(lambda: bool(fake_hub.posts), timeout=5000)
+    qtbot.wait(200)
+    [(path, body)] = fake_hub.posts
+    assert path == "/api/errors" and body["source"] == "ao3ink" and body["version"] and body["platform"]
+    assert "visitorId" not in body
+    [error] = body["errors"]
+    assert error["message"] == "ValueError: … has '…' at (file)" and error["stack"].endswith("in _raised")
+
+
+def test_nothing_is_reported_without_permission_or_for_what_is_normal(qtbot, watched, fake_hub):
+    import requests
+
+    from ao3ink import ao3, crosspoint
+
+    for e in (requests.ConnectionError("x"), ao3.AO3Busy(60), ao3.LoginFailed("x"), ao3.WorkGone("x"),
+              crosspoint.ReaderNotFound("x"), ao3.AO3Error("AO3 kept refusing requests (HTTP 503).")):
+        assert hub.expected(e), e
+        hub.report_error(_raised(e))
+    watched.settings.share_errors = False
+    hub.report_error(_raised(ValueError("x")))
+    qtbot.wait(300)
+    assert fake_hub.posts == []
+
+
+def test_errors_that_no_code_catches_are_reported(qtbot, watched, fake_hub):
+    import sys
+
+    e = _raised(RuntimeError("in a click"))
+    sys.excepthook(type(e), e, e.__traceback__)
+    t = threading.Thread(target=lambda: _raised(1 / 0))
+    t.start()
+    t.join()
+    qtbot.waitUntil(lambda: len(fake_hub.posts) == 2, timeout=5000)
+    assert {p[1]["errors"][0]["message"].split(":")[0] for p in fake_hub.posts} == {"RuntimeError", "ZeroDivisionError"}
+    assert len(hub.recent_problems()) == 2
+
+
+def test_a_page_the_app_cannot_read_is_reported_while_the_job_goes_on(qtbot, watched, fake_hub, monkeypatch):
+    from ao3ink import ao3
+    from ao3ink.sync import Engine
+
+    def no_title(self, work_id):
+        raise ao3.AO3Error(f"Work {work_id}: the page has no work title. AO3 may have changed its layout.")
+
+    monkeypatch.setattr(ao3.AO3Client, "work_info", no_title)
+    engine = Engine(watched, log=lambda m: None)
+    engine.on_problem = hub.report_error
+    engine.check([watched.add(1, "link"), watched.add(2, "link")])
+    qtbot.waitUntil(lambda: bool(fake_hub.posts), timeout=5000)
+    qtbot.wait(200)
+    [(_, body)] = fake_hub.posts                     # one report, not one for each story
+    assert body["errors"][0]["message"] == ("AO3Error: Work …: the page has no work title. "
+                                            "AO3 may have changed its layout.")

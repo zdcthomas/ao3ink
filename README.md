@@ -102,7 +102,7 @@ checks unfinished works for new chapters, downloads what changed and sends it.
 - At each start the app asks GitHub if there is a new version of the app. Turn this
   off in Settings.
 
-## Feedback and usage counts
+## Feedback, usage counts and error reports
 
 **Send feedback…** at the bottom of the window (also in the Help menu) sends a
 message to the maker of the app. The form shows what goes with the message: the
@@ -116,7 +116,13 @@ sent or had a problem, with the app version, the system and a random number. The
 never carry story titles, authors, links or your AO3 name. If you turn them off,
 the app forgets the random number.
 
-Both go to a small server of this project. It does not store IP addresses. The code
+**Error reports** are off until you turn them on in the same places. When something
+in the app breaks in a way it did not expect, a report says what broke and where in
+the code, with the app version and the system. Titles, links, file names and your
+AO3 name are taken out first. AO3 being busy, a wrong password or a missing reader
+is not an error, so nothing is sent for those.
+
+All of them go to a small server of this project. It does not store IP addresses. The code
 is in [hub.py](src/ao3ink/hub.py).
 
 ## How it works
