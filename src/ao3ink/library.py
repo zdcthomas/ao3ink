@@ -39,6 +39,8 @@ class Settings:
     setup_done: bool = False         # window: the first-run setup was finished or skipped
     check_updates: bool = True       # window: look for a new version of the app at each start
     last_version: str = ""           # window: the version that ran last, to say when it was updated
+    share_usage: bool = False        # window: send usage counts to the maker of the app (see hub.py)
+    usage_id: str = ""               # a random number for those counts; empty while they are off
 
     @classmethod
     def load(cls, path: Path) -> "Settings":

@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 import shiboken6
-from PySide6.QtCore import QRectF, QObject, Qt, QThread, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRectF, QObject, Qt, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QPen, QAction, QColor, QDesktopServices, QFont, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QDialog, QDoubleSpinBox, QFormLayout, QFrame,
@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
-from . import __version__, secrets, update
+from . import __version__, hub, secrets, update
 from .ao3 import AO3Busy, AO3Client, AuthorNotFound, AO3Error, Cancelled, LoginFailed, LoginRequired, parse_ref
 from .crosspoint import CrossPointClient, CrossPointError, ReaderNotFound
 from .library import Library, Work
@@ -110,7 +110,7 @@ def time_left_text(seconds: float) -> str:
 @dataclass
 class Problem:
     text: str
-    action: str = ""  # "login", "reader" or ""
+    action: str = ""  # "login", "reader", "feedback" or ""
 
 
 def friendly_error(e: BaseException) -> Problem:
@@ -141,8 +141,7 @@ def friendly_error(e: BaseException) -> Problem:
     if isinstance(e, OSError):
         return Problem("Could not reach AO3. Check your internet connection and try again. "
                        "Everything downloaded so far is kept.")
-    return Problem(f"Something unexpected went wrong. Press Show details and send the text to whoever "
-                   f"set this app up for you. ({e!r})")
+    return Problem(f"Something unexpected went wrong. Everything downloaded so far is kept. ({e!r})", "feedback")
 
 
 def dot_icon(color: str) -> QIcon:
@@ -811,6 +810,123 @@ class ReaderDialog(QDialog):
         lay.addLayout(row)
 
 
+SHARE_LABEL = "Send usage counts to the maker of this app"
+SHARE_HELP = ("Says which version runs and how many stories were downloaded and sent, under a random number. "
+              "Never your name, your AO3 account or what you read.")
+
+
+class FeedbackDialog(QDialog):
+    """A message to the maker of the app. It shows everything that goes with the message."""
+
+    def __init__(self, lib: Library, window: QWidget | None = None, draft: str = ""):
+        super().__init__(window)
+        self._window = window
+        self._task: Background | None = None
+        self.sent = False
+        self.setWindowTitle("Send feedback")
+        self.setMinimumWidth(520)
+        lay = QVBoxLayout(self)
+        lay.addWidget(heading("Tell the maker of this app", 1.15))
+        lay.addWidget(soft(QLabel("Something does not work, or you have an idea? Write it here. "
+                                  "It goes to the person who makes this app, not to AO3.")))
+        self.text = QPlainTextEdit(draft)
+        self.text.setAccessibleName("Your message")
+        self.text.setPlaceholderText("What happened, and what did you expect?")
+        self.text.setTabChangesFocus(True)
+        self.text.textChanged.connect(self._changed)
+        lay.addWidget(self.text)
+        self.contact = QLineEdit()
+        self.contact.setMaxLength(hub.MAX_CONTACT)
+        self.contact.setPlaceholderText("only if you want an answer")
+        form = QFormLayout()
+        form.addRow("Your email", self.contact)
+        lay.addLayout(form)
+
+        self.details = {"version": __version__, "system": hub.system_name(), "install": update.install_kind()}
+        self.problems = hub.recent_problems()
+        self.with_details = QCheckBox("Send this with the message; it helps to find the problem")
+        self.with_details.setChecked(True)
+        lay.addWidget(self.with_details)
+        lines = [f"App version {__version__} on {self.details['system']}"]
+        lines += [f"Problem: {p['message']}" for p in self.problems]
+        shown = soft(QLabel("\n".join(lines)))
+        shown.setTextFormat(Qt.PlainText)
+        shown.setContentsMargins(24, 0, 0, 0)
+        lay.addWidget(shown)
+        self.with_picture = QCheckBox("Send a picture of the app's window (it shows your list of stories)")
+        self.with_picture.setVisible(window is not None)
+        lay.addWidget(self.with_picture)
+
+        self.result = QLabel("")
+        self.result.setWordWrap(True)
+        self.result.setVisible(False)
+        lay.addWidget(self.result)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.cancel = QPushButton("Cancel")
+        self.cancel.setAutoDefault(False)
+        self.cancel.clicked.connect(self.reject)
+        self.ok = QPushButton("Send")
+        self.ok.setObjectName("primary")
+        self.ok.setFont(display_font(self.ok.font()))
+        self.ok.setDefault(True)
+        self.ok.clicked.connect(self.send)
+        row.addWidget(self.cancel)
+        row.addWidget(self.ok)
+        lay.addLayout(row)
+        self._changed()
+
+    def _changed(self) -> None:
+        n = len(self.text.toPlainText().strip())
+        self.ok.setEnabled(0 < n <= hub.MAX_TEXT and self._task is None)
+        if n > hub.MAX_TEXT:
+            self._say(f"The message is {plural(n - hub.MAX_TEXT, 'letter')} too long.")
+        elif self._task is None:
+            self._say("")
+
+    def _say(self, text: str) -> None:
+        self.result.setText(text)
+        self.result.setVisible(bool(text))
+
+    def send(self) -> None:
+        if self._task is not None:
+            return
+        text, contact = self.text.toPlainText(), self.contact.text()
+        details = self.details if self.with_details.isChecked() else None
+        problems = self.problems if self.with_details.isChecked() else None
+        picture = window_picture(self._window) if self._window and self.with_picture.isChecked() else b""
+        self._say("Sending…")
+        self._task = Background(self, lambda: hub.send_feedback(text, contact, details, problems, picture),
+                                self._answered)
+        self._changed()
+        self.text.setReadOnly(True)
+
+    def _answered(self, result) -> None:
+        self._task = None
+        self.text.setReadOnly(False)
+        self._changed()
+        if isinstance(result, Exception):
+            self._say(str(result) if isinstance(result, hub.HubError)
+                      else "Your message could not be sent. Try again later.")
+            return
+        self.sent = True
+        self.accept()
+
+
+def window_picture(window: QWidget) -> bytes:
+    """The window as a PNG that is small enough to send, or nothing."""
+    shot = window.grab()
+    for width in (1600, 1200, 900, 600):
+        small = shot.scaledToWidth(width, Qt.SmoothTransformation) if shot.width() > width else shot
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QIODevice.WriteOnly)
+        small.save(buffer, "PNG")
+        if 0 < data.size() <= hub.MAX_IMAGE_BYTES:
+            return bytes(data)
+    return b""
+
+
 class SettingsDialog(QDialog):
     def __init__(self, lib: Library, session_password: str | None, parent=None):
         super().__init__(parent)
@@ -891,6 +1007,10 @@ class SettingsDialog(QDialog):
         self.updates = QCheckBox("Tell me when there is a new version of this app")
         self.updates.setChecked(s.check_updates)
         lay.insertWidget(lay.indexOf(self.adv_toggle), self.updates)
+        self.share = QCheckBox(SHARE_LABEL)
+        self.share.setChecked(s.share_usage)
+        lay.insertWidget(lay.indexOf(self.adv_toggle), self.share)
+        lay.insertWidget(lay.indexOf(self.adv_toggle), soft(QLabel(SHARE_HELP)))
 
         row = QHBoxLayout()
         row.addStretch(1)
@@ -910,7 +1030,17 @@ class SettingsDialog(QDialog):
     def _toggle_advanced(self, on: bool) -> None:
         self.adv_toggle.setArrowType(Qt.DownArrow if on else Qt.RightArrow)
         self.advanced.setVisible(on)
-        self.adjustSize()
+        self._fit()
+
+    def _fit(self) -> None:
+        """Qt's own size is too low when long texts wrap, and it then squeezes the input boxes."""
+        lay = self.layout()
+        lay.activate()
+        self.resize(self.width(), lay.totalHeightForWidth(self.width()))
+
+    def showEvent(self, ev) -> None:
+        super().showEvent(ev)
+        self._fit()
 
     def connect_reader(self) -> None:
         self.lib.settings.device_host = self.host.text().strip() or DEFAULT_HOST
@@ -934,6 +1064,7 @@ class SettingsDialog(QDialog):
         s.follow_marked = self.marked.isChecked()
         s.auto_send = self.auto_send.isChecked()
         s.check_updates = self.updates.isChecked()
+        hub.set_sharing(self.lib, self.share.isChecked())
         return self.account.save()
 
 
@@ -1008,6 +1139,11 @@ class SetupWizard(QDialog):
             "The first download is slow on purpose: AO3 asks apps to take it easy, so 100 stories take about "
             "40 minutes. You can keep using your computer meanwhile. After that, only new stories and new "
             "chapters are fetched.")))
+        pl.addSpacing(10)
+        self.share = QCheckBox(SHARE_LABEL)
+        self.share.setChecked(lib.settings.share_usage)
+        pl.addWidget(self.share)
+        pl.addWidget(soft(QLabel(SHARE_HELP)))
 
         row = QHBoxLayout()
         self.back = QPushButton("Back")
@@ -1093,6 +1229,7 @@ class SetupWizard(QDialog):
         s.follow_marked = self.marked.isChecked()
         s.keep_wips_updated = self.wips.isChecked()
         s.setup_done = True
+        hub.set_sharing(self.lib, self.share.isChecked())
         self.lib.save()
 
 
@@ -1119,6 +1256,7 @@ class MainWindow(QMainWindow):
         self._eta: float | None = None
         self._eta_start = 0.0
         self._banner_action = ""
+        self._feedback_draft = ""              # an unsent message, for the next time the form opens
         self._release: update.Release | None = None  # a newer version, once found
         self._update_check: Background | None = None
         self._updating: Background | None = None
@@ -1298,7 +1436,12 @@ class MainWindow(QMainWindow):
         self.details_toggle.setAutoRaise(True)
         self.details_toggle.setToolTip("The technical record of what the app did. Useful when asking for help.")
         self.details_toggle.toggled.connect(self.toggle_details)
+        self.feedback_button = QToolButton()
+        self.feedback_button.setText("Send feedback…")
+        self.feedback_button.setAutoRaise(True)
+        self.feedback_button.clicked.connect(self.open_feedback)
         foot.addWidget(self.summary, 1)
+        foot.addWidget(self.feedback_button)
         foot.addWidget(self.details_toggle)
         root.addLayout(foot)
         self.log_view = QPlainTextEdit()
@@ -1325,6 +1468,7 @@ class MainWindow(QMainWindow):
             self.update_timer.start()
             QTimer.singleShot(0, self.look_for_update)
             self.welcome_new_version()
+            self.count_usage("app_start")
 
     def _empty_page(self) -> QWidget:
         page = QWidget()
@@ -1384,6 +1528,7 @@ class MainWindow(QMainWindow):
         self.menu_actions.append(m.addAction("Connect Your Reader…", self.connect_reader))
         self.menu_actions.append(m.addAction("Run the Setup Again…", self.first_run))
         self.menu_actions.append(m.addAction("Check for a New Version…", self.ask_for_update))
+        m.addAction("Send Feedback…", self.open_feedback)  # stays on while a job runs
         self.details_action = m.addAction("Show Details")
         self.details_action.setCheckable(True)
         self.details_action.toggled.connect(self.details_toggle.setChecked)
@@ -1769,6 +1914,17 @@ class MainWindow(QMainWindow):
             self.log("Settings saved.")
             self.refresh()
 
+    def open_feedback(self) -> None:
+        dlg = FeedbackDialog(self.lib, self, self._feedback_draft)
+        dlg.exec()
+        self._feedback_draft = "" if dlg.sent else dlg.text.toPlainText()
+        if dlg.sent:
+            self.show_banner("Your message was sent. Thank you!", "good")
+
+    def count_usage(self, name: str, **counts) -> None:
+        if self.lib.settings.share_usage:
+            Background(self, lambda: hub.send_usage(self.lib, name, **counts), lambda _result: None)
+
     def first_run(self) -> None:
         """The guided setup. Runs by itself on the first start; also in the Help menu."""
         if self.thread is not None:
@@ -1908,7 +2064,8 @@ class MainWindow(QMainWindow):
         self.banner_icon.setPixmap(self._icons[icon].pixmap(14, 14))
         self.banner_text.setText(text)
         self._banner_action = action
-        self.banner_button.setText({"login": "Check my account…", "reader": "How to connect"}.get(action, ""))
+        self.banner_button.setText({"login": "Check my account…", "reader": "How to connect",
+                                    "feedback": "Send feedback…"}.get(action, ""))
         self.banner_button.setVisible(bool(action))
         self.banner.setVisible(True)
 
@@ -1917,6 +2074,8 @@ class MainWindow(QMainWindow):
             self.open_settings()
         elif self._banner_action == "reader":
             self.connect_reader()
+        elif self._banner_action == "feedback":
+            self.open_feedback()
 
     def report(self, error: BaseException | None) -> None:
         """Say in one or two sentences what the job did and what, if anything, to do next."""
@@ -1927,6 +2086,8 @@ class MainWindow(QMainWindow):
         replaced = sum(1 for w in works if 0 < self._before.get(w.id, (0, 0))[1] != w.sent_updated_at > 0)
         waiting = len(self.waiting())
         problems = sum(1 for w in works if w.status == "error")
+        self.count_usage("stories_done", downloaded=got, sent=sent, problems=problems,
+                         result=type(error).__name__ if error else "ok")
         said = list(getattr(self, "_engine", None).notes if getattr(self, "_engine", None) else [])
         if got:
             said.append(f"Downloaded {plural(got, 'story', 'stories')}.")
@@ -1943,6 +2104,7 @@ class MainWindow(QMainWindow):
             return
         if error is not None:
             self.log(f"Problem: {error}")
+            hub.remember_problem(error, self.lib.settings.ao3_username)
             if isinstance(error, ReaderNotFound):
                 self.reader_found = False
                 self.update_reader_card()

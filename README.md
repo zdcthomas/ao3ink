@@ -102,6 +102,23 @@ checks unfinished works for new chapters, downloads what changed and sends it.
 - At each start the app asks GitHub if there is a new version of the app. Turn this
   off in Settings.
 
+## Feedback and usage counts
+
+**Send feedback…** at the bottom of the window (also in the Help menu) sends a
+message to the maker of the app. The form shows what goes with the message: the
+app version, the system, and the last problems of this run without story titles,
+links or your AO3 name. You can leave that out. A picture of the window goes with
+it only if you tick the box.
+
+**Usage counts** are off until you turn them on in the setup or in Settings. They
+say that the app started, or that a run ended: how many stories were downloaded,
+sent or had a problem, with the app version, the system and a random number. They
+never carry story titles, authors, links or your AO3 name. If you turn them off,
+the app forgets the random number.
+
+Both go to a small server of this project. It does not store IP addresses. The code
+is in [hub.py](src/ao3ink/hub.py).
+
 ## How it works
 
 - AO3 has no API. The app reads AO3's HTML pages.
