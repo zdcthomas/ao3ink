@@ -812,6 +812,7 @@ class ReaderDialog(QDialog):
 
 
 SHARE_LABEL = "Send usage counts to the maker of this app"
+REPORTS_SINCE = (0, 3, 2)  # from this version on, error reports are on unless the user turns them off
 ERRORS_LABEL = "Send a report when something in the app breaks"
 SHARE_HELP = ("The counts say how many stories were downloaded and sent, under a random number. The reports say "
               "what broke and where in the app. Both carry the app version and your system, and never your name, "
@@ -1014,7 +1015,7 @@ class SettingsDialog(QDialog):
         self.share.setChecked(s.share_usage)
         lay.insertWidget(lay.indexOf(self.adv_toggle), self.share)
         self.share_errors = QCheckBox(ERRORS_LABEL)
-        self.share_errors.setChecked(s.share_errors)
+        self.share_errors.setChecked(s.send_error_reports)
         lay.insertWidget(lay.indexOf(self.adv_toggle), self.share_errors)
         lay.insertWidget(lay.indexOf(self.adv_toggle), soft(QLabel(SHARE_HELP)))
 
@@ -1071,7 +1072,7 @@ class SettingsDialog(QDialog):
         s.auto_send = self.auto_send.isChecked()
         s.check_updates = self.updates.isChecked()
         hub.set_sharing(self.lib, self.share.isChecked())
-        s.share_errors = self.share_errors.isChecked()
+        s.send_error_reports = self.share_errors.isChecked()
         return self.account.save()
 
 
@@ -1151,7 +1152,7 @@ class SetupWizard(QDialog):
         self.share.setChecked(lib.settings.share_usage)
         pl.addWidget(self.share)
         self.share_errors = QCheckBox(ERRORS_LABEL)
-        self.share_errors.setChecked(lib.settings.share_errors)
+        self.share_errors.setChecked(lib.settings.send_error_reports)
         pl.addWidget(self.share_errors)
         pl.addWidget(soft(QLabel(SHARE_HELP)))
 
@@ -1240,7 +1241,7 @@ class SetupWizard(QDialog):
         s.keep_wips_updated = self.wips.isChecked()
         s.setup_done = True
         hub.set_sharing(self.lib, self.share.isChecked())
-        s.share_errors = self.share_errors.isChecked()
+        s.send_error_reports = self.share_errors.isChecked()
         self.lib.save()
 
 
@@ -1736,6 +1737,9 @@ class MainWindow(QMainWindow):
             if sys.platform == "darwin":
                 text += (" The Mac may ask one time if the app can use your saved AO3 password. "
                          "Click Always Allow.")
+            if s.send_error_reports and (update.parse_version(s.last_version) or (0,)) < REPORTS_SINCE:
+                text += (" New: when something in the app breaks, it now tells the maker of the app what broke. "
+                         "It never says your name or what you read. You can turn this off in Settings.")
             self.show_banner(text, "good")
         if s.last_version != __version__:
             s.last_version = __version__

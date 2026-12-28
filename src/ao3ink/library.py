@@ -41,7 +41,9 @@ class Settings:
     last_version: str = ""           # window: the version that ran last, to say when it was updated
     share_usage: bool = False        # window: send usage counts to the maker of the app (see hub.py)
     usage_id: str = ""               # a random number for those counts; empty while they are off
-    share_errors: bool = False       # window: send a report when something unexpected fails (see hub.py)
+    # window: send a report when something unexpected fails (see hub.py). Version 0.3.1 wrote
+    # "share_errors": false for everybody without a question, so that name is not read any more.
+    send_error_reports: bool = True
 
     @classmethod
     def load(cls, path: Path) -> "Settings":

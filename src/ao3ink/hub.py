@@ -1,8 +1,9 @@
-"""Send feedback to the maker of the app, and usage counts and error reports when the user turned them on.
+"""Send feedback to the maker of the app, error reports unless the user turned them off, and usage counts if the user turned them on.
 
 They go to one small server of this project. It asks for no key: a key in an open-source app is
 not a secret. What a user reads is private, so nothing here carries a story title, an author, a
-link, or the AO3 name. Usage counts and error reports are each off until the user ticks the box.
+link, or the AO3 name. Error reports are on, and the setup and Settings have a box to turn them off;
+nothing goes out before the setup showed it. Usage counts are off until the user ticks the box.
 """
 from __future__ import annotations
 
@@ -107,8 +108,11 @@ def describe(error: BaseException, username: str = "") -> dict:
 
 
 def report_error(error: BaseException) -> None:
-    """Send an unexpected error, once per run, if the user turned that on. Returns at once and never raises."""
-    if _library is None or not _library.settings.share_errors or expected(error):
+    """Send an unexpected error, once per run, unless the user turned that off. Returns at once and never raises."""
+    if _library is None or expected(error):
+        return
+    s = _library.settings
+    if not (s.send_error_reports and s.setup_done):  # before the setup, the user has not seen the box
         return
     try:
         report = describe(error, _library.settings.ao3_username)

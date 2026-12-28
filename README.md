@@ -116,8 +116,9 @@ sent or had a problem, with the app version, the system and a random number. The
 never carry story titles, authors, links or your AO3 name. If you turn them off,
 the app forgets the random number.
 
-**Error reports** are off until you turn them on in the same places. When something
-in the app breaks in a way it did not expect, a report says what broke and where in
+**Error reports** are on. You can turn them off in the setup or in Settings, and nothing
+is sent before you finish the setup. When something in the app breaks in a way it did
+not expect, a report says what broke and where in
 the code, with the app version and the system. Titles, links, file names and your
 AO3 name are taken out first. AO3 being busy, a wrong password or a missing reader
 is not an error, so nothing is sent for those.

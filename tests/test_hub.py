@@ -151,7 +151,7 @@ def test_a_run_is_counted_only_with_permission(qtbot, lib, fake_hub):
     assert event["props"] == {"downloaded": 0, "sent": 0, "problems": 0, "result": "ok"}
 
 
-def test_settings_and_setup_ask_with_the_box_empty(qtbot, lib):
+def test_counts_start_off_and_error_reports_start_on(qtbot, lib):
     from ao3ink.gui import SettingsDialog, SetupWizard
 
     dlg = SettingsDialog(lib, None)
@@ -159,13 +159,13 @@ def test_settings_and_setup_ask_with_the_box_empty(qtbot, lib):
     wiz = SetupWizard(lib)
     qtbot.addWidget(wiz)
     assert not dlg.share.isChecked() and not wiz.share.isChecked()
-    assert not dlg.share_errors.isChecked() and not wiz.share_errors.isChecked()
+    assert dlg.share_errors.isChecked() and wiz.share_errors.isChecked()
     dlg.share.setChecked(True)
     dlg.apply()
-    assert not lib.settings.share_errors           # each box is its own choice
-    dlg.share_errors.setChecked(True)
+    assert lib.settings.send_error_reports         # each box is its own choice
+    dlg.share_errors.setChecked(False)
     dlg.apply()
-    assert lib.settings.share_errors
+    assert not lib.settings.send_error_reports
     assert lib.settings.share_usage and lib.settings.usage_id
 
 
@@ -189,7 +189,7 @@ def watched(lib, monkeypatch):
         monkeypatch.setattr(owner, "excepthook", lambda *a: None)
     monkeypatch.setattr(hub, "_library", None)
     hub.watch(lib)
-    lib.settings.share_errors = True
+    lib.settings.setup_done = True
     lib.settings.ao3_username = "mary"
     return lib
 
@@ -222,8 +222,10 @@ def test_nothing_is_reported_without_permission_or_for_what_is_normal(qtbot, wat
               crosspoint.ReaderNotFound("x"), ao3.AO3Error("AO3 kept refusing requests (HTTP 503).")):
         assert hub.expected(e), e
         hub.report_error(_raised(e))
-    watched.settings.share_errors = False
+    watched.settings.send_error_reports = False
     hub.report_error(_raised(ValueError("x")))
+    watched.settings.send_error_reports, watched.settings.setup_done = True, False
+    hub.report_error(_raised(ValueError("x")))       # the setup has not shown the box yet
     qtbot.wait(300)
     assert fake_hub.posts == []
 
@@ -257,3 +259,26 @@ def test_a_page_the_app_cannot_read_is_reported_while_the_job_goes_on(qtbot, wat
     [(_, body)] = fake_hub.posts                     # one report, not one for each story
     assert body["errors"][0]["message"] == ("AO3Error: Work …: the page has no work title. "
                                             "AO3 may have changed its layout.")
+
+
+def test_an_update_says_once_that_reports_are_on_now(qtbot, lib):
+    win = _window(qtbot, lib)
+
+    def said(before, on=True):
+        lib.settings.last_version, lib.settings.send_error_reports = before, on
+        win.banner_text.setText("")
+        win.welcome_new_version()
+        return "turn this off in Settings" in win.banner_text.text()
+
+    assert said("0.2.0") and said("0.3.1")
+    assert not said("0.3.1", on=False) and not said("0.3.2") and not said("")
+
+
+def test_the_unasked_choice_of_version_0_3_1_does_not_count(tmp_path):
+    from ao3ink.library import Settings
+
+    path = tmp_path / "settings.json"
+    path.write_text('{"share_errors": false}')
+    assert Settings.load(path).send_error_reports
+    path.write_text('{"send_error_reports": false}')
+    assert not Settings.load(path).send_error_reports
